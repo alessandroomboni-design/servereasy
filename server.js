@@ -3,6 +3,8 @@ const cron = require('node-cron');
 const admin = require('firebase-admin');
 const fs = require('fs');
 const path = require('path');
+const axios = require('axios');
+const cheerio = require('cheerio');
 require('dotenv').config();
 
 const app = express();
@@ -44,67 +46,80 @@ if (serviceAccount) {
 // ==========================================
 // 2. DATABASE TEMPORANEO (In memoria)
 // ==========================================
-// Qui salviamo le sorprese già rilevate per non mandare doppioni
 let sorpreseSalvate = [];
 
 // ==========================================
 // 3. ENDPOINT API (Per l'applicazione mobile)
 // ==========================================
 
-// Rotta di test per vedere se il server risponde nel browser
+// Rotta di test per verificare lo stato del server dal browser
 app.get('/', (req, res) => {
   res.send('Server P1000 Tracker attivo e funzionante! 🚀');
 });
 
-// Endpoint che l'app chiamerà per avere la lista aggiornata delle sorprese
+// Endpoint che l'app chiamerà per scaricare la lista delle sorprese con le immagini
 app.get('/api/sorprese', (req, res) => {
   res.json(sorpreseSalvate);
 });
 
 // ==========================================
-// 4. LOGICA DI CONTROLLO E NOTIFICHE
+// 4. LOGICA DI SCRAPING E NOTIFICHE PUSH
 // ==========================================
 
-// Funzione principale che fa il check delle nuove sorprese
 async function controllaNuoveSorprese() {
-  console.log(`[${new Date().toISOString()}] Controllo nuove sorprese in corso...`);
+  console.log(`[${new Date().toISOString()}] Controllo nuove sorprese reali in corso...`);
   
   try {
-    // 💡 NOTA: Questo è un esempio di dati simulati.
-    // Successivamente inseriremo qui lo scraper reale o la chiamata API alla sorgente.
-    const sorpreseSorgente = [
-      { id: "1", nome: "Sorpresa Esempio Alpha", immagine: "https://via.placeholder.com/150" },
-      { id: "2", nome: "Sorpresa Esempio Beta", immagine: "https://via.placeholder.com/150" }
-    ];
+    // Scarichiamo l'HTML della pagina di riferimento delle sorprese
+    const urlSorgente = 'https://www.mcdonalds.it/famiglia/happy-meal'; 
+    const { data } = await axios.get(urlSorgente, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      }
+    });
+
+    const $ = cheerio.load(data);
+    const sorpreseSorgente = [];
+
+    // Estrazione dei dati tramite selettori CSS (struttura di esempio da tarare sul sito definitivo)
+    $('.product-card').each((index, element) => {
+      const id = $(element).attr('data-id') || `sorpresa-${index}`;
+      const nome = $(element).find('.title').text().trim();
+      const immagine = $(element).find('img').attr('src');
+
+      if (nome && immagine) {
+        sorpreseSorgente.push({ id, nome, immagine });
+      }
+    });
 
     let nuoveTrovate = false;
 
     sorpreseSorgente.forEach(sorpresa => {
-      // Controlla se la sorpresa è già presente nel nostro elenco
+      // Controlla se la sorpresa è già registrata in memoria
       const esiste = sorpreseSalvate.some(s => s.id === sorpresa.id);
       
       if (!esiste) {
-        sorpreseSalvate.push(sorpresa);
+        sorpresasAlvate.push(sorpresa);
         nuoveTrovate = true;
-        console.log(`✨ Rilevata nuova sorpresa: ${sorpresa.nome}`);
+        console.log(`✨ RILEVATA NUOVA SORPRESA: ${sorpresa.nome}`);
         
-        // Invia la notifica push sul telefono
+        // Invia la notifica push via Firebase
         inviaNotificaPush(sorpresa.nome);
       }
     });
 
     if (!nuoveTrovate) {
-      console.log("Nessuna nuova sorpresa rilevata.");
+      console.log("Nessun aggiornamento. Le sorprese corrispondono all'ultimo controllo.");
     }
+
   } catch (error) {
-    console.error("Errore durante il controllo delle sorprese:", error);
+    console.error("Errore durante lo scraping delle sorprese:", error.message);
   }
 }
 
-// Funzione per sparare la notifica push tramite Firebase
 function inviaNotificaPush(nomeSorpresa) {
   if (!admin.apps.length) {
-    console.error("Impossibile inviare la notifica: Firebase non è inizializzato.");
+    console.error("Impossibile inviare la notifica: Firebase non inizializzato.");
     return;
   }
 
@@ -113,7 +128,7 @@ function inviaNotificaPush(nomeSorpresa) {
       title: '🚨 Nuova Sorpresa P1000!',
       body: `È uscita una nuova sorpresa: ${nomeSorpresa}. Apri l'app per vederla!`
     },
-    topic: 'nuove-sorprese' // L'app si iscriverà a questo canale per riceverle
+    topic: 'nuove-sorprese' // Canale a cui si iscriverà l'applicazione Android
   };
 
   admin.messaging().send(message)
@@ -126,9 +141,8 @@ function inviaNotificaPush(nomeSorpresa) {
 }
 
 // ==========================================
-// 5. TIMER AUTOMATICO (Cron Job)
+// 5. TIMER AUTOMATICO (Ogni ora)
 // ==========================================
-// Controlla la sorgente automaticamente ogni ora (al minuto 0)
 cron.schedule('0 * * * *', () => {
   controllaNuoveSorprese();
 });
@@ -140,6 +154,6 @@ const PORT = process.env.PORT || 10000;
 app.listen(PORT, () => {
   console.log(`Server in esecuzione sulla porta ${PORT}`);
   
-  // Esegui un primo controllo di riscaldamento all'avvio del server
+  // Esegue un controllo immediato all'avvio prima di aspettare il timer del cron-job
   controllaNuoveSorprese();
 });
